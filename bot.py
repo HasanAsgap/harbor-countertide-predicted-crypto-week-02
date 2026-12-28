@@ -201,6 +201,7 @@ def flatten(st, why):
 def main():
     st = load_state()
     log(f"start state={st}")
+    errors = 0
     while True:
         try:
             now = datetime.now(timezone.utc)
@@ -254,7 +255,13 @@ def main():
                 time.sleep(300)
                 continue
         except Exception as exc:
+            errors += 1
             log(f"cycle error: {type(exc).__name__} {exc}")
+            # Back off on repeated API failures instead of hammering
+            # predicted.gg every 20s; a clean cycle resets the count.
+            time.sleep(min(20 * 2 ** errors, 300))
+            continue
+        errors = 0
         time.sleep(20)
 
 
