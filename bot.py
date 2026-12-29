@@ -111,7 +111,7 @@ def place(st, symbol, side, effect, notional=None, qty=None):
     tag = next_tag(st)
     payload = {"client_order_id": tag, "symbol": symbol,
                "asset_class": "crypto", "side": side, "type": "market",
-               "time_in_force": "ioc", "position_effect": effect}
+               "time_in_force": "gtc", "position_effect": effect}
     if notional is not None:
         payload["notional"] = f"{notional:.2f}"
     if qty is not None:
