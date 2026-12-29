@@ -149,24 +149,35 @@ def order_exists(tag):
 
 
 def place(st, symbol, side, effect, notional=None, qty=None):
-    tag = next_tag(st)
-    payload = {"client_order_id": tag, "symbol": symbol,
-               "asset_class": "crypto", "side": side, "type": "market",
-               "time_in_force": "gtc", "position_effect": effect}
-    if notional is not None:
-        payload["notional"] = f"{notional:.2f}"
-    if qty is not None:
-        payload["qty"] = f"{qty:.8f}".rstrip("0").rstrip(".")
-    try:
-        out = call("POST", "/v1/orders", payload)
-    except Exception as exc:
-        if order_exists(tag):
-            log(f"order {tag} landed despite error {exc}")
-            return {"order": {"client_order_id": tag}}
-        raise
-    log(f"order {tag} {side} {effect} {symbol} "
-        f"{out.get('order', {}).get('status')}")
-    return out
+    # The venue caps same-symbol orders within a minute at 10% of
+    # that minute's traded volume (volume_cap). Aborting a sliced
+    # entry on that refusal leaves a partial position the main loop
+    # flattens and re-enters, churning spread every cycle, so wait
+    # out the minute and retry the same slice instead.
+    for attempt in range(12):
+        tag = next_tag(st)
+        payload = {"client_order_id": tag, "symbol": symbol,
+                   "asset_class": "crypto", "side": side, "type": "market",
+                   "time_in_force": "gtc", "position_effect": effect}
+        if notional is not None:
+            payload["notional"] = f"{notional:.2f}"
+        if qty is not None:
+            payload["qty"] = f"{qty:.8f}".rstrip("0").rstrip(".")
+        try:
+            out = call("POST", "/v1/orders", payload)
+        except Exception as exc:
+            if order_exists(tag):
+                log(f"order {tag} landed despite error {exc}")
+                return {"order": {"client_order_id": tag}}
+            if "volume_cap" in str(exc) and attempt < 11:
+                log(f"order {tag} volume_cap, waiting 70s "
+                    f"(retry {attempt + 1}/11)")
+                time.sleep(70)
+                continue
+            raise
+        log(f"order {tag} {side} {effect} {symbol} "
+            f"{out.get('order', {}).get('status')}")
+        return out
 
 
 def hl_candles(coin, hours=80):
