@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_FLOOR
 
 API = os.environ.get("PREDICTED_API_URL", "https://api.predicted.gg")
 KEY = os.environ["CT_API_KEY"]
@@ -33,6 +34,43 @@ STOP = -0.015
 MAX_ATTEMPTS = 3
 RACE_END = datetime(2027, 1, 4, 21, 40, tzinfo=timezone.utc)
 RUIN_GUARD = 88000.0
+# Venue qty steps (predicted.gg instruments, checked 2026-12-28).
+# A close order whose qty is not a multiple of the step is refused
+# with qty_increment, so flatten must round down to whole steps.
+QTY_INC = {
+    "BTC-PERP.HYPERLIQUID": Decimal("0.00001"),
+    "ETH-PERP.HYPERLIQUID": Decimal("0.0001"),
+    "SOL-PERP.HYPERLIQUID": Decimal("0.01"),
+    "XRP-PERP.HYPERLIQUID": Decimal("1"),
+    "DOGE-PERP.HYPERLIQUID": Decimal("1"),
+    "HYPE-PERP.HYPERLIQUID": Decimal("0.01"),
+    "NEAR-PERP.HYPERLIQUID": Decimal("0.1"),
+    "ZEC-PERP.HYPERLIQUID": Decimal("0.01"),
+    "AAVE-PERP.HYPERLIQUID": Decimal("0.01"),
+}
+
+
+def qty_inc(symbol):
+    return QTY_INC.get(symbol, Decimal("0.00000001"))
+
+
+def close_chunks(symbol, qty, chunks=4):
+    """Split abs(qty) into <=chunks parts, each a whole venue step.
+
+    Returns (parts, dust): parts are Decimals summing to the largest
+    step-multiple not above abs(qty); dust is the sub-step remainder
+    the venue cannot trade, left in place instead of looping on it.
+    """
+    inc = qty_inc(symbol)
+    total = Decimal(str(abs(qty)))
+    units = int((total / inc).to_integral_value(rounding=ROUND_FLOOR))
+    dust = total - units * inc
+    if units == 0:
+        return [], dust
+    n = min(chunks, units)
+    base, extra = divmod(units, n)
+    parts = [(base + (1 if i < extra else 0)) * inc for i in range(n)]
+    return parts, dust
 
 
 def log(msg):
@@ -73,7 +111,10 @@ def equity():
 def positions():
     data = call("GET", "/v1/positions")
     items = data.get("items") or data.get("positions") or []
-    return [p for p in items if abs(float(p.get("qty", 0))) > 0]
+    # Sub-step dust cannot be closed (qty_increment) and is worth
+    # under one step; ignoring it stops flatten/resync looping on it.
+    return [p for p in items
+            if abs(Decimal(str(p.get("qty", 0)))) >= qty_inc(p.get("symbol", ""))]
 
 
 def load_state():
@@ -179,9 +220,11 @@ def flatten(st, why):
     for pos in positions():
         qty = float(pos["qty"])
         side = "sell" if qty > 0 else "buy"
-        chunks = 4
-        for i in range(chunks):
-            part = abs(qty) / chunks
+        parts, dust = close_chunks(pos["symbol"], qty)
+        if dust:
+            log(f"flatten {pos['symbol']} qty={qty} leaving "
+                f"sub-step dust={dust} (step={qty_inc(pos['symbol'])})")
+        for part in parts:
             place(st, pos["symbol"], side, "close", qty=part)
     for _ in range(30):
         if not positions():
